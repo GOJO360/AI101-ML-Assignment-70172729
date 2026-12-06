@@ -1,0 +1,171 @@
+\documentclass[10pt,a4paper,twocolumn]{article}
+
+\usepackage[a4paper,top=14mm,bottom=14mm,left=13.5mm,right=13.5mm,columnsep=5.5mm]{geometry}
+\usepackage{mathptmx}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup{font=footnotesize,labelfont=bf,skip=3pt}
+\setlength{\parskip}{1.5pt}
+\setlength{\parindent}{0pt}
+\setlength{\textfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{6pt plus 2pt minus 2pt}
+
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}{-6pt plus -2pt minus -1pt}{2.5pt plus 1pt}{\normalfont\normalsize\bfseries}}
+\renewcommand\subsection{\@startsection{subsection}{2}{\z@}{-4.5pt plus -1pt minus -1pt}{1.5pt plus 0.5pt}{\normalfont\small\bfseries}}
+\makeatother
+
+\begin{document}
+
+\twocolumn[{%
+\begin{center}
+{\scriptsize \textsc{The University of Lahore} $\bullet$ \textsc{Department of Intelligent Systems} $\bullet$ \textsc{AI-101 Introduction to Artificial Intelligence}}\par\vspace{3pt}
+{\Large\bfseries Task C3: Image Captioning on Flickr8k (CNN Encoder + LSTM Decoder)}\par\vspace{3pt}
+{\small Saad Wasim \;\textbar\; Roll No.\ 70172729 \;\textbar\; BS-RAI Section A}\par\vspace{2pt}
+{\footnotesize Repository: \url{https://github.com/GOJO360/AI101-ML-Assignment-70172729} \;\textbar\; Instructor: Dr.\ Muhammad Awais, AI Architect}
+\end{center}
+\vspace{2pt}
+\hrule
+\vspace{6pt}
+}]
+
+\section{Introduction}
+Automatic image captioning bridges computer vision and natural language generation by translating raw pixel arrays into concise, grammatically fluent descriptions, enabling assistive technologies for visually impaired users and semantic image indexing. In this task, we built two end-to-end ``merge'' encoder--decoder models on the Flickr8k benchmark---pairing frozen ImageNet-pretrained ResNet-50 (Model 1) and EfficientNet-B0 (Model 2) visual encoders with a custom PyTorch LSTM decoder---and benchmarked greedy decoding against beam search ($k \in \{3, 5\}$) as well as a zero-shot pretrained BLIP vision--language baseline. On the held-out test set ($N=1{,}091$ images), EfficientNet-B0 with Beam-5 achieved the highest trained-model corpus BLEU-4 of \textbf{20.88} (slightly ahead of ResNet-50 Beam-5 at \textbf{20.70}, and $+2.86$ over EfficientNet-B0 greedy at $18.02$), while zero-shot BLIP reached \textbf{25.40} BLEU-4 with greater lexical diversity ($518$ vs.\ $355$ distinct words).
+
+\section{Problem Statement}
+Given an RGB image $x \in \mathbb{R}^{224 \times 224 \times 3}$, the objective is to learn a sequence-to-sequence mapping $f : x \mapsto y = (w_1, w_2, \dots, w_T)$ where each token $w_t \in \mathcal{V}$ is drawn from a closed training vocabulary terminated by \texttt{<end>}. This is a supervised image-to-text sequence generation problem evaluated using corpus-level BLEU-1 through BLEU-4 against all five human reference captions per test image. Three constraints govern valid modelling: (i) all five captions of a given image must remain in the same split to prevent visual leakage; (ii) rare tokens must be thresholded on training captions only; and (iii) decoding must balance $n$-gram precision against generic, repetitive output templates.
+
+\section{Dataset Used}
+We used the \textbf{Flickr8k} dataset \cite{hodosh2013} obtained from Kaggle (\texttt{adityajn105/flickr8k}, academic research licence), containing $8{,}091$ real-world photographs paired with five independent crowd-sourced English descriptions each ($40{,}455$ captions total). Cleaning verified zero missing or corrupted rows ($0$ dropped). Every caption was lowercased, stripped of punctuation and non-alphabetic tokens, and wrapped with \texttt{<start>} and \texttt{<end>} markers. Fitting the vocabulary strictly on the $30{,}000$ training captions yielded $7{,}399$ raw unique words; applying a minimum-frequency threshold of $\text{min\_freq} = 5$ retained $2{,}547$ content words plus four special tokens (\texttt{<pad>}, \texttt{<start>}, \texttt{<end>}, \texttt{<unk>}), giving $|\mathcal{V}| = 2{,}551$ and maximum sequence length $\text{MAX\_LEN} = 30$.
+
+\section{Dataset Statistics}
+Table~\ref{tab:stats} summarises the cleaned splits, caption lengths, vocabulary compression, and out-of-vocabulary (OOV) rates; Figure~\ref{fig:eda} shows the caption-length distribution and top training tokens. High-frequency function words and Flickr8k domain nouns dominate the corpus: \emph{a} ($47{,}007$), \emph{in} ($14{,}059$), \emph{the} ($13{,}601$), \emph{on} ($8{,}054$), \emph{is} ($6{,}963$), \emph{and} ($6{,}565$), \emph{dog} ($5{,}981$), \emph{with} ($5{,}743$), \emph{man} ($5{,}331$), \emph{of} ($4{,}947$), \emph{two} ($4{,}201$), \emph{white} ($3{,}017$), and \emph{black} ($2{,}869$).
+
+\begin{table}[t]
+\centering
+\caption{Dataset statistics for Flickr8k (strict by-image split, $\text{SEED}=42$).}
+\label{tab:stats}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lc@{}}
+\toprule
+\textbf{Property} & \textbf{Value} \\
+\midrule
+Images / Captions (after cleaning; 0 dropped) & 8,091 / 40,455 \\
+Train / Validation / Test images & 6,000 / 1,000 / 1,091 \\
+Train / Validation / Test captions & 30,000 / 5,000 / 5,455 \\
+Train len (mean / median / P95 / max words) & 10.83 / 10.0 / 18.0 / 36 \\
+Val len (mean / median / P95 / max words) & 10.79 / 10.0 / 18.0 / 30 \\
+Test len (mean / median / P95 / max words) & 10.76 / 10.0 / 18.0 / 32 \\
+Vocab size (raw $\text{min\_freq}=1$ $\rightarrow$ kept $\ge 5$ + 4) & 7,399 $\rightarrow$ 2,551 \\
+OOV token rate (Train / Val / Test) & 2.52\% / 3.07\% / 3.21\% \\
+Selected \texttt{MAX\_LEN} (incl.\ \texttt{<start>}/\texttt{<end>}) & 30 tokens \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{../../figures/c3_eda_overview.png}
+\caption{Flickr8k EDA: caption-length distribution across splits and top-15 most frequent training words and vocabulary cutoff curve.}
+\label{fig:eda}
+\end{figure}
+
+\section{Methodology}
+\subsection{Learning Setting}
+We implemented the supervised ``merge'' architecture of Tanti et al.\ \cite{tanti2018}, where visual features are fused \emph{after} the recurrent text encoder rather than injected at every time step. Each image was resized to $224\times 224$, normalised with ImageNet statistics ($\mu=[0.485,0.456,0.406]$, $\sigma=[0.229,0.224,0.225]$), and encoded once in FP16 (batch size $128$) using two frozen pretrained CNN backbones cached to disk as \texttt{.npy} arrays (excluded from Git): \textbf{Model 1 (M1)} uses ResNet-50 \cite{he2016} ($2048$-d pooled vector, extracted in $114.5\text{ s}$), and \textbf{Model 2 (M2)} uses EfficientNet-B0 \cite{tan2019} ($1280$-d vector, $62.4\text{ s}$). Both feed into an identical decoder: an image branch (\texttt{Dropout(0.5)} $\rightarrow$ \texttt{Linear(feat\_dim, 256)} $\rightarrow$ \texttt{ReLU}), a text branch (\texttt{Embedding(2551, 256)} $\rightarrow$ \texttt{Dropout(0.5)} $\rightarrow$ 1-layer \texttt{LSTM(256, 256)}), concatenation into a $512$-d vector, and a merge head (\texttt{Linear(512, 256)} $\rightarrow$ \texttt{ReLU} $\rightarrow$ \texttt{Dropout(0.3)} $\rightarrow$ \texttt{Linear(256, 2551)}). We also evaluated zero-shot \texttt{Salesforce/blip-image-captioning-base} \cite{li2022} (FP16, Beam-3, \texttt{max\_new\_tokens=30}) as a modern pretrained reference.
+
+\subsection{Data Split Approach}
+Unique image IDs were shuffled with fixed $\text{SEED}=42$ (\texttt{cudnn.deterministic=True}) and partitioned strictly by image into $6{,}000$ train / $1{,}000$ validation / $1{,}091$ test images, verified for zero overlap across splits. The vocabulary was constructed exclusively on training captions. Validation loss governed learning-rate decay and best-checkpoint selection; the held-out test set was evaluated exactly once.
+
+\subsection{Parameter Settings}
+All experiments ran on Google Colab with a \textbf{Tesla T4} GPU (PyTorch \texttt{2.14.1+cu130}, Torchvision \texttt{0.29.1+cu130}, Transformers \texttt{5.24.0}, NLTK \texttt{3.9.1}). Table~\ref{tab:hparams} details architectures, optimisation settings, and compute times.
+
+\begin{table}[t]
+\centering
+\caption{Model architectures, training hyperparameters, and Tesla T4 compute budget.}
+\label{tab:hparams}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{1.65cm}p{3.45cm}p{3.3cm}@{}}
+\toprule
+\textbf{Model} & \textbf{Architecture \& Params} & \textbf{Training / Decoding Setup} \\
+\midrule
+M1 ResNet-50 + LSTM & Frozen ResNet-50 (2048-d) + Merge LSTM (emb/hid 256); 2,490,871 params & Adam ($\text{lr}=10^{-3}$, wd $10^{-5}$), BS 128, 20 ep, ReduceLR ($0.5$, p=2), clip 5.0, ES p=4; Best Ep 18 (Val 2.6477, PPL 14.1), 1.41 min \\
+\addlinespace[2pt]
+M2 EffNet-B0 + LSTM & Frozen EfficientNet-B0 (1280-d) + Merge LSTM (emb/hid 256); 2,294,263 params & Identical optimiser \& schedule; Best Ep 20 (Val 2.6949, PPL 14.8), 1.30 min \\
+\addlinespace[2pt]
+Zero-Shot BLIP & \texttt{blip-image-captioning-base} (ViT + BERT decoder, FP16) & No fine-tuning; BS 32, Beam-3, \texttt{max\_new\_tokens=30}; 80.7 s decode \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Results and Analysis}
+\subsection{Results}
+Figure~\ref{fig:loss} shows smooth convergence on Tesla T4: M1 dropped from $4.2570$ train / $3.4181$ val loss (PPL $30.5$) at Epoch 1 to a best validation loss of $2.6477$ (PPL $14.1$) at Epoch 18 (LR halved at Epoch 18); M2 improved from $4.2837$ / $3.4433$ (PPL $31.3$) to $2.6949$ (PPL $14.8$) at Epoch 20 (LR halved at Epoch 19). Table~\ref{tab:results} reports held-out corpus BLEU-1 to BLEU-4 \cite{papineni2002}, lexical diversity, average length, and decoding runtime across all seven configurations (beam length penalty $\alpha=0.7$). Figure~\ref{fig:qual} illustrates three high-scoring and three low-scoring test predictions.
+
+\begin{table}[t]
+\centering
+\caption{Held-out test results ($N=1{,}091$ images, 5 refs/image). Best overall in \textbf{bold}; best trained CNN+LSTM \underline{underlined}.}
+\label{tab:results}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Model (Decoder)} & \textbf{B-1} & \textbf{B-2} & \textbf{B-3} & \textbf{B-4} & \textbf{Dist.} & \textbf{Uniq.} & \textbf{Len / t} \\
+\midrule
+M1 ResNet (Greedy) & 57.63 & 40.33 & 27.39 & 18.38 & \underline{366} & 82.3\% & 10.8 / 9.4s \\
+M1 ResNet (Beam-3) & 60.04 & 42.43 & 29.35 & 19.90 & 358 & 78.7\% & 10.4 / 46.2s \\
+M1 ResNet (Beam-5) & \underline{60.82} & \underline{43.28} & 30.19 & 20.70 & 355 & 75.8\% & 10.1 / 89.5s \\
+M2 EffNet (Greedy) & 57.25 & 39.91 & 26.96 & 18.02 & 354 & \textbf{83.2\%} & 10.8 / 8.1s \\
+M2 EffNet (Beam-3) & 59.94 & 43.01 & 30.15 & 20.82 & 353 & 78.8\% & 10.5 / 47.3s \\
+M2 EffNet (Beam-5) & 60.31 & 43.14 & \underline{30.20} & \underline{20.88} & 355 & 73.6\% & 10.1 / 88.2s \\
+\midrule
+Zero-Shot BLIP (B-3) & \textbf{64.43} & \textbf{48.56} & \textbf{35.37} & \textbf{25.40} & \textbf{518} & 76.1\% & 6.95 / 80.7s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{../../figures/c3_loss_curves.png}
+\caption{Training and validation cross-entropy loss curves for M1 (ResNet-50) and M2 (EfficientNet-B0) over 20 epochs on Tesla T4.}
+\label{fig:loss}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{../../figures/c3_qualitative_examples.png}
+\caption{Six held-out test examples (top: 3 good, Sent BLEU-4 = 100.0; bottom: 3 poor, Sent BLEU-4 = 2.0) comparing M1, M2, and BLIP.}
+\label{fig:qual}
+\end{figure}
+
+\subsection{Analysis}
+\textbf{Backbone comparison \& beam search vs.\ genericness:} Although ResNet-50 achieved a lower validation loss ($2.6477$ vs.\ $2.6949$), EfficientNet-B0 with Beam-5 slightly edged out ResNet-50 on BLEU-4 ($20.88$ vs.\ $20.70$) while using $196{,}608$ fewer parameters and $45.5\%$ faster feature extraction ($62.4\text{ s}$ vs.\ $114.5\text{ s}$). Beam search consistently lifts BLEU across both backbones: moving from Greedy to Beam-3 to Beam-5 raises M1 BLEU-4 from $18.38 \rightarrow 19.90 \rightarrow 20.70$ ($+2.32$) and M2 from $18.02 \rightarrow 20.82 \rightarrow 20.88$ ($+2.86$). However, this gain comes at a clear cost in specificity and speed: unique captions drop from $82.3\% \rightarrow 75.8\%$ (M1) and $83.2\% \rightarrow 73.6\%$ (M2), average length shortens ($10.80 \rightarrow 10.07$ words), and decoding latency grows $\sim 10\times$ ($8.1\text{ s} \rightarrow 88.2\text{ s}$).
+
+\textbf{Why captions are safe and repetitive (distinct-word audit):} Human references (first caption per test image) span \textbf{1,626 distinct words} (mean $11.13$ words). In contrast, both CNN+LSTM models use only \textbf{353--366 distinct words} across all $1{,}091$ test images ($<23\%$ of human lexical breadth and $14\%$ of the $2{,}551$-word training vocabulary). Maximum-likelihood cross-entropy training concentrates probability mass on high-prior training templates, and beam search amplifies those modes: M1 Beam-3 repeats \emph{``a group of people are standing in front of a crowd of people''} $23\times$ and \emph{``a black and white dog is running through the grass''} $14\times$; M2 Beam-3 repeats \emph{``a group of people are sitting on a bench''} and \emph{``a brown dog is running through the grass''} $9\times$ each. Zero-shot BLIP expands lexical coverage to $518$ distinct words and boosts BLEU-4 to $25.40$ through web-scale vision--language pretraining, though its concise captions ($6.95$ words) still repeat short templates (\emph{``the dog is brown''}, $16\times$).
+
+\textbf{Category error audit \& qualitative examples:} Auditing all $1{,}091$ test predictions of our best trained model (M2 Beam-5) against the five references shows that \textbf{actions} are the most error-prone category ($41.4\%$ mismatch rate, $306$ mismatches, $35.5\%$ precision, $32.1\%$ recall), followed by \textbf{gender assumptions} ($32.0\%$ mismatch, $60.8\%$ precision, $50.6\%$ recall), \textbf{counting} ($28.2\%$ mismatch, $25.0\%$ recall), and \textbf{colours} ($26.7\%$ mismatch, $51.3\%$ precision). Zero-shot BLIP sharply cuts mismatches on actions ($19.1\%$), colours ($12.6\%$), and gender ($11.9\%$, $84.5\%$ precision), though counting remains difficult ($28.5\%$ mismatch). Qualitatively (Figure~\ref{fig:qual}), M2 Beam-3 excels on canonical Flickr8k scenes---Test \#161 (\emph{``two dogs play in the snow''}), \#251 (\emph{``two dogs play in the grass''}), and \#259 (\emph{``a man is climbing up a rock''}, all $100.0$ Sent BLEU-4)---where BLIP even falters on \#259 (\emph{``the sky is blue''}). Conversely, global average pooling collapses fine-grained cues on poor cases ($2.0$ Sent BLEU-4): on \#594 (musicians with instruments), M2 hallucinates \emph{``a man in a red shirt is standing in front of a building''}; on \#58 (three elderly women with canes), both CNN+LSTM models collapse the count to a single woman; and on \#713 (snowboarder in yellow), M1 confuses the jacket colour and sport (\emph{``boy in a red jacket... skateboard''}) while M2 defaults to \emph{``standing in the snow''}.
+
+\section{Conclusion}
+Pairing a frozen EfficientNet-B0 encoder with a compact merge LSTM decoder and Beam-5 search achieved $20.88$ test BLEU-4 on Flickr8k in $1.30$ minutes on a Tesla T4, matching ResNet-50 ($20.70$) at lower parameter and extraction cost while confirming that beam search trades lexical uniqueness for $n$-gram precision. Global pooled CNN vectors and MLE training inherently favour safe, repetitive templates ($355$ vs.\ $1{,}626$ human distinct words) and struggle on fine-grained actions, counting, and rare scenes. As next steps, replacing global pooling with spatial attention (Show, Attend and Tell) and applying CIDEr-based self-critical sequence training would directly improve visual grounding and caption specificity.
+
+\section*{AI Use Disclosure}
+I used Gemini to design the Flickr8k by-image splitting pipeline, frozen CNN feature-caching script, PyTorch MergeCaptionModel (ResNet-50 and EfficientNet-B0), beam-search decoder, zero-shot BLIP evaluation, category error audit, and IEEE LaTeX report formatting for Task C3. I executed every notebook cell myself on Google Colab (Tesla T4 GPU), verified all split counts, loss curves, BLEU-1--4 scores, distinct-word counts, category error rates, and qualitative test images, and take full responsibility for this work.
+
+\begin{thebibliography}{9}
+\scriptsize
+\bibitem{hodosh2013} M.\ Hodosh, P.\ Young, and J.\ Hockenmaier, ``Framing image description as a ranking task: Data, models and evaluation metrics,'' \emph{JAIR}, vol.\ 47, pp.\ 853--899, 2013. Kaggle: \url{https://www.kaggle.com/datasets/adityajn105/flickr8k}.
+\bibitem{tanti2018} M.\ Tanti, A.\ Gatt, and K.\ P.\ Camilleri, ``Where to put the image in an image caption generator,'' \emph{Natural Language Engineering}, vol.\ 24, no.\ 3, pp.\ 467--489, 2018.
+\bibitem{he2016} K.\ He, X.\ Zhang, S.\ Ren, and J.\ Sun, ``Deep residual learning for image recognition,'' in \emph{Proc.\ IEEE CVPR}, 2016, pp.\ 770--778.
+\bibitem{tan2019} M.\ Tan and Q.\ V.\ Le, ``EfficientNet: Rethinking model scaling for convolutional neural networks,'' in \emph{Proc.\ ICML}, 2019, pp.\ 6105--6114.
+\bibitem{li2022} J.\ Li, D.\ Li, C.\ Xiong, and S.\ Hoi, ``BLIP: Bootstrapping language-image pre-training for unified vision-language understanding and generation,'' in \emph{Proc.\ ICML}, 2022.
+\bibitem{papineni2002} K.\ Papineni et al., ``BLEU: A method for automatic evaluation of machine translation,'' in \emph{Proc.\ ACL}, 2002, pp.\ 311--318.
+\end{thebibliography}
+
+\end{document}
