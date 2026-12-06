@@ -1,0 +1,43 @@
+# Datasets & large files (>50 MB)
+data/*
+!data/README.md
+*/data/*
+!*/data/README.md
+*.csv
+*.zip
+*.tar
+*.tar.gz
+*.parquet
+*.jpg
+*.jpeg
+
+# Model checkpoints & cached feature arrays
+checkpoints/
+*.pt
+*.pth
+*.h5
+*.pkl
+*.joblib
+*.safetensors
+*.bin
+*.npy
+*.npz
+*.model
+*.vocab
+
+# Python & Jupyter
+venv/
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+
+# LaTeX build artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
